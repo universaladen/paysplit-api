@@ -81,7 +81,23 @@ export async function buildApp(deps: Deps, worker: JobWorker | null): Promise<Fa
     },
     transform: jsonSchemaTransform,
   });
-  await app.register(swaggerUi, { routePrefix: '/docs' });
+  await app.register(swaggerUi, {
+    routePrefix: '/docs',
+    uiConfig: {
+      // Keep the token across page reloads.
+      persistAuthorization: true,
+      // Sign-in or refresh from the docs page authorizes the page automatically,
+      // so nobody has to copy the access token by hand. This function is
+      // serialized into the page, where `ui` is the Swagger UI instance.
+      responseInterceptor: function (res) {
+        const r = res as unknown as { ok: boolean; url: string; obj?: { session?: { accessToken?: string } } };
+        const token = r.ok && /\/v1\/auth\/(signin|refresh)$/.test(r.url) ? r.obj?.session?.accessToken : undefined;
+        // @ts-expect-error `ui` exists only in the browser page this function runs in
+        if (token) ui.preauthorizeApiKey('bearerAuth', token);
+        return res;
+      },
+    },
+  });
   app.get('/openapi.json', { schema: { hide: true } }, async () => app.swagger());
   app.get('/', { schema: { hide: true } }, async () => ({ name: 'PaySplit API', docs: '/docs', openapi: '/openapi.json', health: '/v1/health' }));
 
