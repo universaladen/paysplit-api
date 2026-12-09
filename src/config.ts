@@ -24,11 +24,6 @@ const EnvSchema = z.object({
   SUPABASE_SERVICE_ROLE_KEY: z.string().optional(),
   SUPABASE_JWT_SECRET: z.string().optional(),
 
-  // Dojah KYC (Nigeria)
-  DOJAH_BASE_URL: z.string().url().default('https://sandbox.dojah.io'),
-  DOJAH_APP_ID: z.string().optional(),
-  DOJAH_SECRET_KEY: z.string().optional(),
-
   // Which payment adapter to use: flutterwave | paystack
   PAYMENT_PROVIDER: z.enum(['flutterwave', 'paystack']).default('flutterwave'),
 

@@ -1,6 +1,6 @@
 /**
  * In-memory provider fakes used ONLY by the automated tests. The running service always
- * uses the real sandbox adapters (Supabase, Dojah, Paystack, Resend).
+ * uses the real sandbox adapters (Supabase, Flutterwave, Paystack, Resend).
  */
 import { createHmac, randomUUID } from 'node:crypto';
 import { AppError, ProviderError } from '../src/lib/errors.js';
@@ -62,6 +62,7 @@ export class FakeAuth implements AuthProvider {
 
 export class FakeKyc implements KycProvider {
   readonly name = 'fake-kyc';
+  readonly requires = { selfie: true, bankAccount: false, idTypes: ['BVN', 'NIN'] as ('BVN' | 'NIN')[] };
   /** idNumber -> name on record. */
   records = new Map<string, { first: string; last: string }>([['22222222222', { first: 'Ada', last: 'Obi' }]]);
   livenessFailFor = new Set<string>();

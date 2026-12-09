@@ -32,10 +32,6 @@ services:
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
-      - key: DOJAH_APP_ID
-        sync: false
-      - key: DOJAH_SECRET_KEY
-        sync: false
       - key: PAYMENT_PROVIDER
         value: flutterwave
       - key: FLW_SECRET_KEY
@@ -44,7 +40,7 @@ services:
         sync: false
       - key: FLW_WEBHOOK_HASH
         sync: false
-      # Optional: second name-enquiry source when Flutterwave's sandbox lookup is down.
+      # KYC (BVN validation) and backup account-name lookup.
       - key: PAYSTACK_SECRET_KEY
         sync: false
       - key: RESEND_API_KEY

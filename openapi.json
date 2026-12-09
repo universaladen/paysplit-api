@@ -4422,11 +4422,32 @@
                       "type": "string",
                       "nullable": true
                     },
+                    "provider": {
+                      "type": "string",
+                      "nullable": true
+                    },
                     "supportedIdTypes": {
                       "type": "array",
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "requirements": {
+                      "type": "object",
+                      "properties": {
+                        "selfie": {
+                          "type": "boolean"
+                        },
+                        "bankAccount": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "selfie",
+                        "bankAccount"
+                      ],
+                      "additionalProperties": false,
+                      "nullable": true
                     },
                     "history": {
                       "type": "array",
@@ -4501,7 +4522,9 @@
                   "required": [
                     "status",
                     "nextStep",
+                    "provider",
                     "supportedIdTypes",
+                    "requirements",
                     "history"
                   ],
                   "additionalProperties": false
@@ -4773,11 +4796,11 @@
     },
     "/v1/kyc/verifications": {
       "post": {
-        "summary": "Submit BVN or NIN plus a selfie for verification",
+        "summary": "Submit your BVN (or NIN) for identity verification",
         "tags": [
           "KYC"
         ],
-        "description": "Runs liveness on the selfie, looks up the ID, and matches the selfie to the ID photo (Dojah). The raw ID number and selfie are never stored. Sandbox IDs: BVN 22222222222, NIN 70123456789.",
+        "description": "What is required depends on the active provider (see GET /kyc → requirements). Paystack: BVN plus your bank account, validated against the account holder (no selfie; test mode: bank code 001, account 0000000000, any 11-digit BVN). The raw ID number and selfie are never stored.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4799,13 +4822,32 @@
                   "selfieImage": {
                     "type": "string",
                     "minLength": 100,
-                    "description": "Base64-encoded JPEG/PNG selfie (data URL prefix allowed)"
+                    "description": "Base64-encoded JPEG/PNG selfie (data URL prefix allowed). Required only by providers that run a face match."
+                  },
+                  "bankAccount": {
+                    "type": "object",
+                    "properties": {
+                      "accountNumber": {
+                        "type": "string",
+                        "pattern": "^\\d{10}$"
+                      },
+                      "bankCode": {
+                        "type": "string",
+                        "minLength": 2,
+                        "maxLength": 10
+                      }
+                    },
+                    "required": [
+                      "accountNumber",
+                      "bankCode"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Your own bank account. Required by Paystack BVN validation."
                   }
                 },
                 "required": [
                   "idType",
-                  "idNumber",
-                  "selfieImage"
+                  "idNumber"
                 ],
                 "additionalProperties": false
               }

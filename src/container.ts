@@ -1,6 +1,6 @@
-import { DojahKycProvider } from './adapters/dojah.js';
 import { FlutterwaveProvider } from './adapters/flutterwave.js';
 import { PaystackProvider } from './adapters/paystack.js';
+import { PaystackKycProvider } from './adapters/paystack-kyc.js';
 import { LogEmailProvider, ResendEmailProvider } from './adapters/resend.js';
 import { SupabaseAuthProvider } from './adapters/supabase-auth.js';
 import type { Config } from './config.js';
@@ -16,8 +16,9 @@ function required(config: Config, keys: (keyof Config)[]) {
 /** Wires the real provider adapters from configuration. */
 export function createDeps(config: Config, log: Logger): Deps {
   required(config, ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY']);
-  const kycReady = !!(config.DOJAH_APP_ID && config.DOJAH_SECRET_KEY);
-  if (!kycReady) log.warn({}, 'DOJAH_APP_ID / DOJAH_SECRET_KEY not set: identity verification is disabled until they are configured');
+  // KYC (Nigeria): Paystack BVN validation. More providers can be added behind the KycProvider port.
+  const kycProviders = config.PAYSTACK_SECRET_KEY ? [new PaystackKycProvider(config.PAYSTACK_SECRET_KEY, config.PAYSTACK_BASE_URL)] : [];
+  if (kycProviders.length === 0) log.warn({}, 'PAYSTACK_SECRET_KEY not set: identity verification is disabled');
   required(config, config.PAYMENT_PROVIDER === 'flutterwave' ? ['FLW_SECRET_KEY', 'FLW_ENCRYPTION_KEY', 'FLW_WEBHOOK_HASH'] : ['PAYSTACK_SECRET_KEY']);
   const payments =
     config.PAYMENT_PROVIDER === 'flutterwave'
@@ -36,7 +37,7 @@ export function createDeps(config: Config, log: Logger): Deps {
     config,
     log,
     auth: new SupabaseAuthProvider(config.SUPABASE_URL!, config.SUPABASE_ANON_KEY!, config.SUPABASE_SERVICE_ROLE_KEY!, config.SUPABASE_JWT_SECRET),
-    kycProviders: kycReady ? [new DojahKycProvider(config.DOJAH_BASE_URL, config.DOJAH_APP_ID!, config.DOJAH_SECRET_KEY!)] : [],
+    kycProviders,
     payments,
     email: config.RESEND_API_KEY ? new ResendEmailProvider(config.RESEND_API_KEY, config.EMAIL_FROM) : new LogEmailProvider((o, m) => log.warn(o, m)),
     cipher: new FieldCipher(config.DATA_ENCRYPTION_KEY),

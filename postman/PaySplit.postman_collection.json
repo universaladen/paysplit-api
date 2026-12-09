@@ -416,7 +416,7 @@
                 "verifications"
               ]
             },
-            "description": "Dojah sandbox: BVN 22222222222 or NIN 70123456789.",
+            "description": "Paystack BVN validation. Test mode: bank code 001, account 0000000000, any 11-digit BVN (use a new BVN per test user).",
             "auth": {
               "type": "bearer",
               "bearer": [
@@ -429,7 +429,12 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"idType\": \"BVN\",\n  \"idNumber\": \"22222222222\",\n  \"selfieImage\": \"<base64 jpeg>\"\n}"
+              "raw": "{\n  \"idType\": \"BVN\",\n  \"idNumber\": \"20012345678\",\n  \"bankAccount\": {\n    \"accountNumber\": \"0000000000\",\n    \"bankCode\": \"001\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         },

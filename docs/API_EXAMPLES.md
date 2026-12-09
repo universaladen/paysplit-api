@@ -18,15 +18,15 @@ TOKEN=$(curl -s -X POST $API/v1/auth/signin -H 'content-type: application/json' 
 AUTH="authorization: Bearer $TOKEN"
 ```
 
-## 2. Profile and KYC (Dojah sandbox)
+## 2. Profile and KYC (Paystack BVN validation)
 
 ```bash
 curl -s -X PATCH $API/v1/me -H "$AUTH" -H 'content-type: application/json' \
   -d '{"country":"NG","phone":"08031234567","expectedSalaryDay":25}'
 
-SELFIE=$(base64 -w0 selfie.jpg)
+# Test mode: Paystack test bank 001 / 0000000000 and any 11-digit BVN (use a new BVN per test user)
 curl -s -X POST $API/v1/kyc/verifications -H "$AUTH" -H 'content-type: application/json' \
-  -d "{\"idType\":\"BVN\",\"idNumber\":\"22222222222\",\"selfieImage\":\"$SELFIE\"}"
+  -d '{"idType":"BVN","idNumber":"20012345678","bankAccount":{"accountNumber":"0000000000","bankCode":"001"}}'
 
 curl -s $API/v1/kyc -H "$AUTH"
 curl -s $API/v1/salary-account -H "$AUTH"      # dedicated account number once approved

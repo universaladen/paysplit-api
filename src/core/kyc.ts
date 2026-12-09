@@ -1,6 +1,6 @@
 /**
  * Identity verification (KYC). One verification model and status set behind a region router;
- * the adapter (Dojah for Nigeria) is chosen from the user's country.
+ * the adapter (Paystack BVN validation for Nigeria) is chosen from the user's country.
  *
  * Outcome mapping (PRD FR-04/FR-05):
  *  - ID found, liveness passed, selfie matches ID photo, name matches  -> APPROVED
@@ -38,8 +38,8 @@ export function namesMatch(user: { firstName: string; lastName: string }, r: Pic
 export function decide(user: { firstName: string; lastName: string }, r: KycCheckResult): { status: KycStatus; reason: string | null; nameMatch: boolean } {
   const nameMatch = r.idFound && namesMatch(user, r);
   if (!r.idFound) return { status: 'ACTION_REQUIRED', reason: r.reason ?? 'The ID number could not be found. Check it and try again.', nameMatch };
-  if (!r.livenessPassed) return { status: 'ACTION_REQUIRED', reason: 'Liveness check failed. Retake your selfie in good light, facing the camera.', nameMatch };
-  if (!r.faceMatchPassed) return { status: 'REJECTED', reason: 'Your selfie does not match the photo on your ID record.', nameMatch };
+  if (r.livenessPassed === false) return { status: 'ACTION_REQUIRED', reason: 'Liveness check failed. Retake your selfie in good light, facing the camera.', nameMatch };
+  if (r.faceMatchPassed === false) return { status: 'REJECTED', reason: 'Your selfie does not match the photo on your ID record.', nameMatch };
   if (r.needsReview) return { status: 'PENDING_REVIEW', reason: r.reason ?? 'Your verification is under manual review.', nameMatch };
   if (!nameMatch) return { status: 'PENDING_REVIEW', reason: 'The name on your ID does not match your profile; a reviewer will check it.', nameMatch };
   return { status: 'APPROVED', reason: null, nameMatch };
@@ -47,7 +47,11 @@ export function decide(user: { firstName: string; lastName: string }, r: KycChec
 
 const ID_PATTERNS: Record<IdType, RegExp> = { BVN: /^\d{11}$/, NIN: /^\d{11}$/ };
 
-export async function submitKyc(deps: Deps, user: User, input: { idType: IdType; idNumber: string; selfieImageBase64: string; ip: string | null }) {
+export async function submitKyc(
+  deps: Deps,
+  user: User,
+  input: { idType: IdType; idNumber: string; selfieImageBase64?: string; bankAccount?: { accountNumber: string; bankCode: string }; ip: string | null },
+) {
   if (!user.country || !user.phone) throw unprocessable('PROFILE_INCOMPLETE', 'Add your country and phone number before verifying your identity');
   if (user.kycStatus === 'APPROVED') throw conflict('ALREADY_VERIFIED', 'Your identity is already verified');
   if (user.kycStatus === 'PENDING_REVIEW') throw conflict('UNDER_REVIEW', 'Your verification is under review');
@@ -56,6 +60,9 @@ export async function submitKyc(deps: Deps, user: User, input: { idType: IdType;
   if (deps.kycProviders.length === 0) throw providerUnavailable('kyc', 'identity verification is not configured on this server yet');
   const provider = kycProviderFor(deps, user.country);
   if (!provider) throw unprocessable('UNSUPPORTED_COUNTRY', `Identity verification is not yet available for ${user.country}`);
+  if (!provider.requires.idTypes.includes(input.idType)) throw badRequest('UNSUPPORTED_ID_TYPE', `Use one of: ${provider.requires.idTypes.join(', ')}`);
+  if (provider.requires.selfie && !input.selfieImageBase64) throw badRequest('SELFIE_REQUIRED', 'A selfie is required for identity verification');
+  if (provider.requires.bankAccount && !input.bankAccount) throw badRequest('BANK_ACCOUNT_REQUIRED', 'Your bank account (number and bank code) is required to verify your BVN');
 
   await deps.db.user.update({ where: { id: user.id }, data: { kycStatus: 'IN_PROGRESS' } });
   let result: KycCheckResult;
@@ -65,6 +72,8 @@ export async function submitKyc(deps: Deps, user: User, input: { idType: IdType;
       idType: input.idType,
       idNumber: input.idNumber,
       selfieImageBase64: input.selfieImageBase64,
+      bankAccount: input.bankAccount,
+      email: user.email,
       firstName: user.firstName,
       lastName: user.lastName,
     });
@@ -139,7 +148,8 @@ export async function reviewKyc(deps: Deps, input: { adminId: string; userId: st
     const latest = await tx.kycVerification.findFirstOrThrow({ where: { userId: user.id }, orderBy: { createdAt: 'desc' } });
     const status: KycStatus = input.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
     // Never approve something that failed a mandatory stage.
-    if (status === 'APPROVED' && (!latest.idCheckPassed || !latest.livenessPassed || !latest.faceMatchPassed)) {
+    // null means the provider does not run that check; false means it ran and failed.
+    if (status === 'APPROVED' && (!latest.idCheckPassed || latest.livenessPassed === false || latest.faceMatchPassed === false)) {
       throw conflict('MANDATORY_CHECK_FAILED', 'Cannot approve: a mandatory check (ID, liveness or face match) did not pass');
     }
     const v = await tx.kycVerification.create({

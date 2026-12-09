@@ -40,7 +40,11 @@ export interface KycCheckInput {
   country: string;
   idType: IdType;
   idNumber: string;
-  selfieImageBase64: string;
+  /** Required by providers that run liveness / face match. */
+  selfieImageBase64?: string;
+  /** Required by providers that verify the ID against a bank account (Paystack BVN validation). */
+  bankAccount?: { accountNumber: string; bankCode: string };
+  email: string;
   firstName: string;
   lastName: string;
 }
@@ -51,8 +55,9 @@ export interface KycCheckResult {
   idFound: boolean;
   idFirstName: string | null;
   idLastName: string | null;
-  livenessPassed: boolean;
-  faceMatchPassed: boolean;
+  /** null = this provider does not run the check. */
+  livenessPassed: boolean | null;
+  faceMatchPassed: boolean | null;
   /** Provider asked for manual review (not an approval). */
   needsReview: boolean;
   reason: string | null;
@@ -60,6 +65,8 @@ export interface KycCheckResult {
 
 export interface KycProvider {
   readonly name: string;
+  /** What the user must submit for this provider. */
+  readonly requires: { selfie: boolean; bankAccount: boolean; idTypes: IdType[] };
   supports(country: string): boolean;
   verify(input: KycCheckInput): Promise<KycCheckResult>;
 }

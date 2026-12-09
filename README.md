@@ -45,7 +45,7 @@ src/
     scheduler.ts    pay-cycle automation, catch-up, reconciliation, notices
     jobs.ts         Postgres-backed durable job queue (outbox)
   ports/         interfaces: AuthProvider, KycProvider, PaymentProvider, EmailProvider
-  adapters/      Supabase Auth, Dojah, Flutterwave, Paystack, Resend
+  adapters/      Supabase Auth, Flutterwave, Paystack (BVN KYC + backup name lookup), Resend
   routes/        Fastify routes; Zod schemas generate the OpenAPI spec
 ```
 
@@ -119,31 +119,26 @@ Every task uses dedupe keys, so ticks that overlap or repeat are harmless.
 - **Personal data:**
   - Beneficiary account numbers are encrypted with **AES-256-GCM** and only shown masked.
   - BVN/NIN are never stored, only a keyed HMAC hash and a masked value.
-  - Selfies are sent to Dojah and never kept.
   - Logs redact auth headers and signatures.
 - **Validation:** every input is checked with Zod, which also generates the docs. CSV exports neutralise spreadsheet formulas.
 - **Rate limiting** applies globally and is stricter on auth, KYC and money endpoints. Helmet sets security headers. CORS has an allowlist.
 - **Audit log** records sign-ups and sign-ins, profile changes, KYC submissions and reviews, wallet, beneficiary and rule changes, money moves, admin views and pay-ins, and reconciliation mismatches.
 - **Secrets** live only in environment variables, never in the repo.
 
-### KYC (Nigeria, Dojah sandbox)
+### KYC (Nigeria, Paystack BVN validation)
 
-`POST /v1/kyc/verifications` takes a BVN or NIN plus a selfie and runs three checks:
-1. **Liveness** on the selfie.
-2. **ID lookup.**
-3. **Selfie-to-ID face match**, plus a name match against the profile.
-
-The checks map to the PRD statuses:
+`POST /v1/kyc/verifications` takes `idType: "BVN"`, the BVN and the user's own bank account. Paystack confirms that the BVN belongs to the holder of that account and that the names match the profile. `GET /v1/kyc` tells clients which provider is active and what it needs, so a different provider can be swapped in behind the `KycProvider` port without changing clients.
 
 | Result | Status |
 |---|---|
-| All checks pass | `APPROVED`, then the salary account is created |
-| Name mismatch | `PENDING_REVIEW`, an admin decides via `/admin/users/{id}/kyc-review` (approval is refused if a mandatory check failed) |
-| ID not found or liveness failed | `ACTION_REQUIRED` |
-| Face mismatch | `REJECTED` |
+| Paystack confirms the BVN for this account and name | `APPROVED`, then the salary account is created |
+| Paystack rejects the details, or doesn't confirm in time | `ACTION_REQUIRED`: the user checks the details and retries. An unconfirmed check is never approved |
+| Name differs from the record, or the provider flags it | `PENDING_REVIEW`: an admin decides via `/admin/users/{id}/kyc-review` (approval is refused if a check failed) |
 | Legal name changed after approval | `REVERIFICATION_REQUIRED` |
 
-Sandbox test IDs: BVN `22222222222`, NIN `70123456789`.
+This check has no selfie, so liveness and face match are recorded as *not performed* (`null`), never as passed. The port and the decision logic already handle providers that do run them (a liveness failure means `ACTION_REQUIRED`, a face mismatch means `REJECTED`), and the test suite covers both.
+
+Test mode: bank code `001`, account `0000000000`, any 11-digit BVN. Paystack limits how many customers one BVN can verify, so use a different BVN for each test user.
 
 ### Payments (Flutterwave test mode)
 
@@ -155,7 +150,7 @@ Sandbox test IDs: BVN `22222222222`, NIN `70123456789`.
 
 **Sandbox status at submission.** Verified live on the deployed API: salary account creation, test pay-ins, automatic and manual splits into wallets, history, receipts, statements and reconciliation (the ledger balanced). Waiting on providers:
 - **Transfers:** Flutterwave answers `merchant is not enabled to make transfers` until support enables payouts on the test account. A refused transfer is handled as designed: it is marked failed, the held money is released back to the salary account and the user is notified.
-- **Dojah:** sandbox access is pending their onboarding. Until `DOJAH_APP_ID` and `DOJAH_SECRET_KEY` are set, the server still starts and KYC submissions return `503 PROVIDER_UNAVAILABLE`.
+- **KYC liveness:** Paystack's BVN validation doesn't include a selfie, so there is no liveness check (see KYC above). Without `PAYSTACK_SECRET_KEY` the server still starts and KYC returns `503 PROVIDER_UNAVAILABLE`.
 
 ---
 
@@ -200,10 +195,8 @@ npm run dev                   # http://localhost:3000/docs
 | `PAYMENT_PROVIDER` | No | `flutterwave` (default) or `paystack` |
 | `FLW_SECRET_KEY`, `FLW_ENCRYPTION_KEY`, `FLW_WEBHOOK_HASH` | With Flutterwave | Test secret key, 3DES encryption key (test card pay-ins), webhook secret hash |
 | `FLW_BASE_URL`, `FLW_SANDBOX_BVN`, `FLW_TEST_TRANSFER_SUFFIX` | No | Defaults: Flutterwave v3 API, sandbox BVN `12345678901`, suffix `_PMCKDU_1` |
-| `PAYSTACK_SECRET_KEY` | With Paystack | Paystack test key. With Flutterwave it is the backup account-name lookup |
+| `PAYSTACK_SECRET_KEY` | Yes (KYC) | Paystack test key from a verified business. Used for BVN validation (KYC), the backup account-name lookup, and payments if `PAYMENT_PROVIDER=paystack` |
 | `PAYSTACK_BASE_URL`, `PAYSTACK_DVA_PREFERRED_BANK` | No | Defaults: `https://api.paystack.co`, `test-bank` |
-| `DOJAH_APP_ID`, `DOJAH_SECRET_KEY` | No | Dojah sandbox. Without them KYC returns 503 |
-| `DOJAH_BASE_URL` | No | Default `https://sandbox.dojah.io` |
 | `RESEND_API_KEY` | No | Without it emails are logged instead of sent |
 | `EMAIL_FROM` | No | Default `PaySplit <onboarding@resend.dev>` |
 | `PUBLIC_BASE_URL` | No | Public URL of the API (webhook callbacks, docs). Default `http://localhost:3000` |
@@ -219,7 +212,7 @@ npm run dev                   # http://localhost:3000/docs
 ### Tests
 
 ```bash
-npm test         # 31 tests: allocation engine + end-to-end flows against a real Postgres
+npm test         # 35 tests: allocation engine + end-to-end flows against a real Postgres
 npm run typecheck
 ```
 
@@ -231,8 +224,7 @@ The tests use a real Postgres database (`paysplit_test`, created automatically) 
 |---|---|---|
 | Supabase (Auth + Postgres) | supabase.com → new project → Settings → API / Database | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, `DIRECT_URL` |
 | Flutterwave (test mode) | dashboard.flutterwave.com → Settings → API keys, Webhooks, Whitelisted IP addresses | `FLW_SECRET_KEY` (`FLWSECK_TEST-...`), `FLW_ENCRYPTION_KEY`, `FLW_WEBHOOK_HASH` (any random string, also entered as the webhook "Secret hash"); webhook URL `<API>/v1/webhooks/flutterwave`; add the server's IP to the whitelist for transfers |
-| Paystack (test mode, optional) | dashboard.paystack.com → Settings → API Keys & Webhooks | `PAYSTACK_SECRET_KEY` (`sk_test_...`): used as the backup account-name lookup. Set `PAYMENT_PROVIDER=paystack` to use Paystack for everything (webhook `<API>/v1/webhooks/paystack`) |
-| Dojah (sandbox) | app.dojah.io → Developers → Configuration | `DOJAH_APP_ID`, `DOJAH_SECRET_KEY` |
+| Paystack (test mode) | dashboard.paystack.com → Settings → API Keys & Webhooks | `PAYSTACK_SECRET_KEY` (`sk_test_...`): BVN validation for KYC (needs a verified business) and the backup account-name lookup. Set `PAYMENT_PROVIDER=paystack` to use Paystack for everything (webhook `<API>/v1/webhooks/paystack`) |
 | Resend | resend.com → API Keys | `RESEND_API_KEY` (without a verified domain it only delivers to your own address) |
 
 In Supabase, go to Authentication → URL Configuration and add `FRONTEND_URL` as a redirect URL.

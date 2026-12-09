@@ -2,7 +2,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { salaryLedgerAccountId } from '../core/accounts.js';
 import { audit } from '../core/audit.js';
-import type { Deps } from '../core/deps.js';
+import { kycProviderFor, type Deps } from '../core/deps.js';
 import { enqueue } from '../core/jobs.js';
 import { submitKyc } from '../core/kyc.js';
 import { balanceOf } from '../core/ledger.js';
@@ -161,14 +161,26 @@ export const profileRoutes =
           tags: ['KYC'],
           summary: 'Verification status, next step and history',
           security: sec,
-          response: { 200: z.object({ status: z.string(), nextStep: z.string().nullable(), supportedIdTypes: z.array(z.string()), history: z.array(KycOut) }), ...errorResponses },
+          response: {
+            200: z.object({
+              status: z.string(),
+              nextStep: z.string().nullable(),
+              provider: z.string().nullable(),
+              supportedIdTypes: z.array(z.string()),
+              requirements: z.object({ selfie: z.boolean(), bankAccount: z.boolean() }).nullable(),
+              history: z.array(KycOut),
+            }),
+            ...errorResponses,
+          },
         },
       },
       async (req) => {
         const u = req.user!;
         const history = await deps.db.kycVerification.findMany({ where: { userId: u.id }, orderBy: { createdAt: 'desc' }, take: 20 });
+        const provider = kycProviderFor(deps, u.country ?? 'NG');
+        const what = provider ? `${provider.requires.idTypes.join(' or ')}${provider.requires.selfie ? ' with a selfie' : ''}${provider.requires.bankAccount ? ' with your bank account' : ''}` : 'your ID';
         const next: Record<string, string | null> = {
-          NOT_STARTED: !u.country || !u.phone ? 'Add your country and phone number, then submit your BVN or NIN with a selfie.' : 'Submit your BVN or NIN with a selfie.',
+          NOT_STARTED: !u.country || !u.phone ? `Add your country and phone number, then submit your ${what}.` : `Submit your ${what}.`,
           IN_PROGRESS: 'Verification is in progress.',
           PENDING_REVIEW: 'Your verification is pending manual review. Pending review is not approval: money movement stays locked until approved.',
           ACTION_REQUIRED: history[0]?.reason ?? 'Please retry verification.',
@@ -176,7 +188,14 @@ export const profileRoutes =
           REJECTED: 'Verification was rejected. Contact support if you believe this is a mistake.',
           REVERIFICATION_REQUIRED: 'Your profile changed. Verify your identity again to resume money movement.',
         };
-        return { status: u.kycStatus, nextStep: next[u.kycStatus] ?? null, supportedIdTypes: u.country === 'NG' || !u.country ? ['BVN', 'NIN'] : [], history: history.map(kycOut) };
+        return {
+          status: u.kycStatus,
+          nextStep: next[u.kycStatus] ?? null,
+          provider: provider?.name ?? null,
+          supportedIdTypes: provider?.requires.idTypes ?? [],
+          requirements: provider ? { selfie: provider.requires.selfie, bankAccount: provider.requires.bankAccount } : null,
+          history: history.map(kycOut),
+        };
       },
     );
 
@@ -188,20 +207,24 @@ export const profileRoutes =
         config: { rateLimit: { max: 5, timeWindow: '15 minutes' } },
         schema: {
           tags: ['KYC'],
-          summary: 'Submit BVN or NIN plus a selfie for verification',
+          summary: 'Submit your BVN (or NIN) for identity verification',
           description:
-            'Runs liveness on the selfie, looks up the ID, and matches the selfie to the ID photo (Dojah). The raw ID number and selfie are never stored. Sandbox IDs: BVN 22222222222, NIN 70123456789.',
+            'What is required depends on the active provider (see GET /kyc → requirements). Paystack: BVN plus your bank account, validated against the account holder (no selfie; test mode: bank code 001, account 0000000000, any 11-digit BVN). The raw ID number and selfie are never stored.',
           security: sec,
           body: z.object({
             idType: z.enum(['BVN', 'NIN']),
             idNumber: z.string().regex(/^\d{11}$/, 'must be 11 digits'),
-            selfieImage: z.string().min(100).describe('Base64-encoded JPEG/PNG selfie (data URL prefix allowed)'),
+            selfieImage: z.string().min(100).optional().describe('Base64-encoded JPEG/PNG selfie (data URL prefix allowed). Required only by providers that run a face match.'),
+            bankAccount: z
+              .object({ accountNumber: z.string().regex(/^\d{10}$/, 'must be 10 digits'), bankCode: z.string().min(2).max(10) })
+              .optional()
+              .describe('Your own bank account. Required by Paystack BVN validation.'),
           }),
           response: { 201: KycOut, ...errorResponses },
         },
       },
       async (req, reply) => {
-        const v = await submitKyc(deps, req.user!, { idType: req.body.idType, idNumber: req.body.idNumber, selfieImageBase64: req.body.selfieImage, ip: req.ip });
+        const v = await submitKyc(deps, req.user!, { idType: req.body.idType, idNumber: req.body.idNumber, selfieImageBase64: req.body.selfieImage, bankAccount: req.body.bankAccount, ip: req.ip });
         reply.status(201);
         return kycOut(v);
       },
