@@ -92,7 +92,7 @@ type Behaviour = 'success' | 'pending' | 'fail' | 'timeout-then-exists' | 'timeo
 export const WEBHOOK_SECRET = 'fake-webhook-secret';
 
 export class FakePayments implements PaymentProvider {
-  readonly name = 'fake-pay';
+  readonly name = 'paystack'; // routes webhooks through /v1/webhooks/paystack in tests
   readonly isTestMode = true;
   /** Behaviour of the NEXT transfers, consumed in order (default success). */
   behaviours: Behaviour[] = [];

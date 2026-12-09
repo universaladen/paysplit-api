@@ -29,6 +29,17 @@ const EnvSchema = z.object({
   DOJAH_APP_ID: z.string().optional(),
   DOJAH_SECRET_KEY: z.string().optional(),
 
+  // Which payment adapter to use: flutterwave | paystack
+  PAYMENT_PROVIDER: z.enum(['flutterwave', 'paystack']).default('flutterwave'),
+
+  // Flutterwave payments
+  FLW_BASE_URL: z.string().url().default('https://api.flutterwave.com/v3'),
+  FLW_SECRET_KEY: z.string().optional(),
+  FLW_ENCRYPTION_KEY: z.string().optional(),
+  FLW_WEBHOOK_HASH: z.string().optional(),
+  FLW_SANDBOX_BVN: z.string().default('12345678901'),
+  FLW_TEST_TRANSFER_SUFFIX: z.string().default('_PMCKDU_1'),
+
   // Paystack payments
   PAYSTACK_BASE_URL: z.string().url().default('https://api.paystack.co'),
   PAYSTACK_SECRET_KEY: z.string().optional(),

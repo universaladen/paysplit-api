@@ -32,7 +32,7 @@ export async function provisionSalaryAccount(deps: Deps, userId: string): Promis
       customerId = (await deps.payments.createCustomer({ email: user.email, firstName: user.firstName, lastName: user.lastName, phone: user.phone })).customerId;
       await deps.db.user.update({ where: { id: userId }, data: { providerCustomerId: customerId } });
     }
-    const va = await deps.payments.provisionVirtualAccount({ customerId });
+    const va = await deps.payments.provisionVirtualAccount({ customerId, firstName: user.firstName, lastName: user.lastName, phone: user.phone });
     await deps.db.salaryAccount.update({
       where: { userId },
       data: {
@@ -98,6 +98,11 @@ export async function ingestPayin(
     }
     if (!user && e.customerId) user = await tx.user.findFirst({ where: { providerCustomerId: e.customerId } });
     if (!user) {
+      // Admin test pay-ins are recorded before the charge, so the reference identifies the user.
+      const p = await tx.adminPayin.findUnique({ where: { providerReference: e.providerReference } });
+      if (p) user = await tx.user.findUnique({ where: { id: p.userId } });
+    }
+    if (!user) {
       await audit(tx, { actorId: null, actorRole: 'PROVIDER', action: 'PAYIN_UNMATCHED', metadata: { reference: e.providerReference, amountKobo: e.amountKobo.toString() } });
       return { status: 'UNMATCHED' as const };
     }
@@ -116,7 +121,8 @@ export async function ingestPayin(
       postings: move(settlement, salaryAcc, e.amountKobo),
       metadata: { channel: e.channel },
     });
-    const source = metaUser && e.metadata.purpose === 'admin_test_payin' ? 'ADMIN_PAYIN' : 'VIRTUAL_ACCOUNT';
+    const isAdminPayin = !!(await tx.adminPayin.findUnique({ where: { providerReference: e.providerReference } }));
+    const source = isAdminPayin ? 'ADMIN_PAYIN' : 'VIRTUAL_ACCOUNT';
     const payment = await tx.salaryPayment.create({
       data: {
         userId: user.id,

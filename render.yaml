@@ -21,8 +21,9 @@ services:
         sync: false
       - key: DIRECT_URL
         sync: false
+      # Must match the key used everywhere else that shares this database, or stored account numbers cannot be decrypted.
       - key: DATA_ENCRYPTION_KEY
-        generateValue: true
+        sync: false
       - key: CRON_SECRET
         generateValue: true
       - key: SUPABASE_URL
@@ -35,6 +36,15 @@ services:
         sync: false
       - key: DOJAH_SECRET_KEY
         sync: false
+      - key: PAYMENT_PROVIDER
+        value: flutterwave
+      - key: FLW_SECRET_KEY
+        sync: false
+      - key: FLW_ENCRYPTION_KEY
+        sync: false
+      - key: FLW_WEBHOOK_HASH
+        sync: false
+      # Optional: second name-enquiry source when Flutterwave's sandbox lookup is down.
       - key: PAYSTACK_SECRET_KEY
         sync: false
       - key: RESEND_API_KEY

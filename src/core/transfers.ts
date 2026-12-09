@@ -46,11 +46,12 @@ export async function sendTransfer(deps: Deps, transactionId: string, attempt: n
   }
 
   const ben = await deps.db.beneficiary.findUniqueOrThrow({ where: { id: txn.beneficiaryId! } });
+  const accountNumber = deps.cipher.decrypt(ben.accountNumberEnc);
   let recipientId = ben.providerRecipientId;
   if (!recipientId) {
     const created = await deps.payments.createRecipient({
       name: ben.accountName,
-      accountNumber: deps.cipher.decrypt(ben.accountNumberEnc),
+      accountNumber,
       bankCode: ben.bankCode,
     });
     recipientId = created.recipientId;
@@ -69,6 +70,7 @@ export async function sendTransfer(deps: Deps, transactionId: string, attempt: n
       amountKobo: txn.amountKobo,
       recipientId,
       reason: txn.description.slice(0, 100),
+      bank: { code: ben.bankCode, accountNumber, accountName: ben.accountName },
     });
   } catch (err) {
     const retryable = !(err instanceof ProviderError) || err.retryable;

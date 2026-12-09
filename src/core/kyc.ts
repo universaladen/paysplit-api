@@ -53,6 +53,7 @@ export async function submitKyc(deps: Deps, user: User, input: { idType: IdType;
   if (user.kycStatus === 'PENDING_REVIEW') throw conflict('UNDER_REVIEW', 'Your verification is under review');
   if (!ID_PATTERNS[input.idType].test(input.idNumber)) throw badRequest('INVALID_ID_NUMBER', `${input.idType} must be 11 digits`);
 
+  if (deps.kycProviders.length === 0) throw providerUnavailable('kyc', 'identity verification is not configured on this server yet');
   const provider = kycProviderFor(deps, user.country);
   if (!provider) throw unprocessable('UNSUPPORTED_COUNTRY', `Identity verification is not yet available for ${user.country}`);
 

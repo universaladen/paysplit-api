@@ -123,10 +123,17 @@ export interface PaymentProvider {
   listBanks(): Promise<Bank[]>;
   resolveAccount(input: { accountNumber: string; bankCode: string }): Promise<{ accountName: string }>;
   createCustomer(input: { email: string; firstName: string; lastName: string; phone: string | null }): Promise<{ customerId: string }>;
-  provisionVirtualAccount(input: { customerId: string }): Promise<VirtualAccount>;
+  provisionVirtualAccount(input: { customerId: string; firstName?: string; lastName?: string; phone?: string | null }): Promise<VirtualAccount>;
   createRecipient(input: { name: string; accountNumber: string; bankCode: string }): Promise<{ recipientId: string }>;
   /** Must be idempotent on `reference`. */
-  initiateTransfer(input: { reference: string; amountKobo: bigint; recipientId: string; reason: string }): Promise<TransferResult>;
+  initiateTransfer(input: {
+    reference: string;
+    amountKobo: bigint;
+    recipientId: string;
+    reason: string;
+    /** Destination account; providers without stored recipients (Flutterwave) need it. */
+    bank?: { code: string; accountNumber: string; accountName: string };
+  }): Promise<TransferResult>;
   verifyTransfer(reference: string): Promise<TransferResult>;
   verifyWebhookSignature(rawBody: string, signature: string | undefined): boolean;
   parseWebhook(payload: unknown): PaymentEvent;

@@ -35,9 +35,32 @@ export const systemRoutes =
           },
         },
         async (req, reply) => {
+          if (deps.payments.name !== 'paystack') throw new AppError(404, 'PROVIDER_NOT_ACTIVE', 'Paystack is not the active payment provider');
           const raw = typeof req.body === 'string' ? req.body : '';
           const sig = req.headers['x-paystack-signature'];
           const r = await receivePaymentWebhook(deps, raw, typeof sig === 'string' ? sig : undefined);
+          if (!r.accepted) throw new AppError(401, 'INVALID_SIGNATURE', 'Webhook signature verification failed');
+          reply.status(200);
+          return { received: true, duplicate: r.duplicate };
+        },
+      );
+      hooks.post(
+        '/webhooks/flutterwave',
+        {
+          config: { rateLimit: false },
+          schema: {
+            tags: ['Webhooks'],
+            summary: 'Flutterwave webhook receiver',
+            description: 'Verifies the flutterwave-signature HMAC (or the verif-hash secret hash). Events are stored once by key and processed asynchronously; duplicates are acknowledged and ignored.',
+          },
+        },
+        async (req, reply) => {
+          if (deps.payments.name !== 'flutterwave') throw new AppError(404, 'PROVIDER_NOT_ACTIVE', 'Flutterwave is not the active payment provider');
+          const raw = typeof req.body === 'string' ? req.body : '';
+          const hmac = req.headers['flutterwave-signature'];
+          const hash = req.headers['verif-hash'];
+          const sig = typeof hmac === 'string' ? `hmac:${hmac}` : typeof hash === 'string' ? `hash:${hash}` : undefined;
+          const r = await receivePaymentWebhook(deps, raw, sig);
           if (!r.accepted) throw new AppError(401, 'INVALID_SIGNATURE', 'Webhook signature verification failed');
           reply.status(200);
           return { received: true, duplicate: r.duplicate };
