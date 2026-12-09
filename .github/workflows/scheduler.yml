@@ -1,0 +1,19 @@
+# External heartbeat for the scheduler. Free hosts sleep when idle; this wakes the API and
+# runs the scheduler (missed-split catch-up, payout reconciliation, notices) every 10 minutes.
+# Set repository secrets API_URL (e.g. https://paysplit-api.onrender.com) and CRON_SECRET.
+name: scheduler
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run scheduler tick
+        env:
+          API_URL: ${{ secrets.API_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$API_URL" ]; then echo "API_URL not set"; exit 0; fi
+          curl -fsS --retry 3 --retry-delay 20 --max-time 90 -X POST "$API_URL/v1/internal/cron/tick" -H "x-cron-secret: $CRON_SECRET"

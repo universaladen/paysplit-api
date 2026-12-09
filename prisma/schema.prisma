@@ -1,0 +1,537 @@
+// PaySplit data model.
+// Money is always stored as BigInt minor units (kobo). Balances are never stored:
+// they are derived from immutable ledger postings (see LedgerPosting).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum KycStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  PENDING_REVIEW
+  ACTION_REQUIRED
+  APPROVED
+  REJECTED
+  REVERIFICATION_REQUIRED
+}
+
+enum IdType {
+  BVN
+  NIN
+}
+
+model User {
+  id                 String    @id @default(uuid())
+  authId             String    @unique
+  email              String    @unique
+  firstName          String
+  lastName           String
+  phone              String?
+  country            String?
+  role               Role      @default(USER)
+  emailVerified      Boolean   @default(false)
+  kycStatus          KycStatus @default(NOT_STARTED)
+  expectedSalaryDay  Int?
+  expectedSalaryKobo BigInt?
+  timezone           String    @default("Africa/Lagos")
+  providerCustomerId String?
+  closedAt           DateTime?
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  kycVerifications KycVerification[]
+  salaryAccount    SalaryAccount?
+  wallets          Wallet[]
+  beneficiaries    Beneficiary[]
+  rules            SplitRule[]
+  executions       SplitExecution[]
+  transactions     Transaction[]
+  notifications    Notification[]
+  salaryPayments   SalaryPayment[]
+  ledgerAccounts   LedgerAccount[]
+
+  @@map("users")
+}
+
+model KycVerification {
+  id                String    @id @default(uuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id])
+  provider          String
+  idType            IdType
+  idNumberHash      String
+  idNumberMasked    String
+  status            KycStatus
+  idCheckPassed     Boolean?
+  livenessPassed    Boolean?
+  faceMatchPassed   Boolean?
+  nameMatchPassed   Boolean?
+  providerReference String?
+  reason            String?
+  createdAt         DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@map("kyc_verifications")
+}
+
+enum SalaryAccountStatus {
+  PENDING
+  ACTIVE
+  FAILED
+}
+
+model SalaryAccount {
+  id              String              @id @default(uuid())
+  userId          String              @unique
+  user            User                @relation(fields: [userId], references: [id])
+  provider        String
+  status          SalaryAccountStatus @default(PENDING)
+  accountNumber   String?
+  accountName     String?
+  bankName        String?
+  providerRef     String?
+  failureReason   String?
+  ledgerAccountId String              @unique
+  ledgerAccount   LedgerAccount       @relation(fields: [ledgerAccountId], references: [id])
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@map("salary_accounts")
+}
+
+// ---------- Ledger (double-entry, append-only) ----------
+
+enum LedgerAccountType {
+  USER_SALARY // liability: user's unallocated salary funds
+  USER_WALLET // liability: user's purpose wallet
+  SYS_PROVIDER_SETTLEMENT // asset: money held at the payment provider (pay-ins)
+  SYS_PAYOUT_CLEARING // liability: funds held for in-flight payouts
+  SYS_PAYOUTS_SETTLED // asset reduction: money that left to beneficiaries
+}
+
+model LedgerAccount {
+  id        String            @id @default(uuid())
+  code      String            @unique
+  type      LedgerAccountType
+  userId    String?
+  user      User?             @relation(fields: [userId], references: [id])
+  currency  String            @default("NGN")
+  name      String
+  createdAt DateTime          @default(now())
+
+  postings      LedgerPosting[]
+  wallet        Wallet?
+  salaryAccount SalaryAccount?
+
+  @@index([userId])
+  @@map("ledger_accounts")
+}
+
+enum JournalType {
+  SALARY_RECEIPT
+  WALLET_ALLOCATION
+  PAYOUT_HOLD
+  PAYOUT_SETTLE
+  PAYOUT_RELEASE
+  PAYOUT_REVERSAL
+  WALLET_TO_SALARY
+}
+
+model JournalEntry {
+  id          String          @id @default(uuid())
+  reference   String          @unique
+  type        JournalType
+  userId      String?
+  description String
+  metadata    Json?
+  createdAt   DateTime        @default(now())
+  postings    LedgerPosting[]
+
+  @@index([userId, createdAt])
+  @@map("journal_entries")
+}
+
+// amountKobo is signed: positive = credit, negative = debit.
+// Every journal entry sums to zero (enforced in code and by a DB trigger).
+model LedgerPosting {
+  id             String        @id @default(uuid())
+  journalEntryId String
+  journalEntry   JournalEntry  @relation(fields: [journalEntryId], references: [id])
+  accountId      String
+  account        LedgerAccount @relation(fields: [accountId], references: [id])
+  amountKobo     BigInt
+  currency       String        @default("NGN")
+  createdAt      DateTime      @default(now())
+
+  @@index([accountId])
+  @@map("ledger_postings")
+}
+
+// ---------- Destinations ----------
+
+enum WalletCategory {
+  SAVINGS
+  EMERGENCY
+  RENT
+  BILLS
+  EDUCATION
+  TRAVEL
+  INVESTMENT
+  OTHER
+}
+
+model Wallet {
+  id              String         @id @default(uuid())
+  userId          String
+  user            User           @relation(fields: [userId], references: [id])
+  name            String
+  category        WalletCategory
+  targetKobo      BigInt?
+  description     String?
+  ledgerAccountId String         @unique
+  ledgerAccount   LedgerAccount  @relation(fields: [ledgerAccountId], references: [id])
+  archivedAt      DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  rules           SplitRule[]
+
+  @@index([userId])
+  @@map("wallets")
+}
+
+enum BeneficiaryCategory {
+  FAMILY
+  PERSONAL
+  RENT
+  UTILITIES
+  EDUCATION
+  BILLS
+  OTHER
+}
+
+model Beneficiary {
+  id                  String              @id @default(uuid())
+  userId              String
+  user                User                @relation(fields: [userId], references: [id])
+  name                String
+  category            BeneficiaryCategory
+  bankCode            String
+  bankName            String
+  accountNumberEnc    String
+  accountNumberLast4  String
+  accountName         String
+  narration           String?
+  providerRecipientId String?
+  archivedAt          DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  rules               SplitRule[]
+
+  @@index([userId])
+  @@map("beneficiaries")
+}
+
+// ---------- Rules & executions ----------
+
+enum DestinationType {
+  WALLET
+  BENEFICIARY
+}
+
+enum RuleMethod {
+  FIXED
+  PERCENTAGE
+}
+
+enum RuleStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+}
+
+model SplitRule {
+  id              String          @id @default(uuid())
+  userId          String
+  user            User            @relation(fields: [userId], references: [id])
+  name            String
+  destinationType DestinationType
+  walletId        String?
+  wallet          Wallet?         @relation(fields: [walletId], references: [id])
+  beneficiaryId   String?
+  beneficiary     Beneficiary?    @relation(fields: [beneficiaryId], references: [id])
+  method          RuleMethod
+  fixedKobo       BigInt?
+  percentageBps   Int? // basis points: 1000 = 10.00%
+  priority        Int
+  status          RuleStatus      @default(DRAFT)
+  deletedAt       DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  allocations     SplitAllocation[]
+
+  @@index([userId, status])
+  @@map("split_rules")
+}
+
+enum PaymentSource {
+  VIRTUAL_ACCOUNT
+  ADMIN_PAYIN
+}
+
+model SalaryPayment {
+  id                String        @id @default(uuid())
+  userId            String
+  user              User          @relation(fields: [userId], references: [id])
+  providerReference String        @unique
+  amountKobo        BigInt
+  currency          String        @default("NGN")
+  source            PaymentSource
+  cyclePeriod       String // e.g. "2026-12", in the user's timezone
+  receivedAt        DateTime
+  journalEntryId    String        @unique
+  createdAt         DateTime      @default(now())
+  executions        SplitExecution[]
+  adminPayin        AdminPayin?
+
+  @@index([userId, receivedAt])
+  @@map("salary_payments")
+}
+
+enum ExecutionTrigger {
+  AUTO
+  MANUAL
+}
+
+enum ExecutionStatus {
+  PENDING
+  SUCCESSFUL
+  PARTIALLY_COMPLETED
+  FAILED
+}
+
+model SplitExecution {
+  id              String           @id @default(uuid())
+  userId          String
+  user            User             @relation(fields: [userId], references: [id])
+  trigger         ExecutionTrigger
+  salaryPaymentId String?
+  salaryPayment   SalaryPayment?   @relation(fields: [salaryPaymentId], references: [id])
+  idempotencyKey  String           @unique
+  initiatedBy     String?
+  cyclePeriod     String
+  baseKobo        BigInt
+  availableKobo   BigInt
+  toWalletsKobo   BigInt           @default(0)
+  toBeneficiariesKobo BigInt       @default(0)
+  remainingKobo   BigInt           @default(0)
+  status          ExecutionStatus  @default(PENDING)
+  failureReason   String?
+  createdAt       DateTime         @default(now())
+  completedAt     DateTime?
+  allocations     SplitAllocation[]
+
+  @@index([userId, createdAt])
+  @@map("split_executions")
+}
+
+enum AllocationStatus {
+  SUCCESSFUL
+  PENDING
+  FAILED
+  SKIPPED
+}
+
+model SplitAllocation {
+  id            String           @id @default(uuid())
+  executionId   String
+  execution     SplitExecution   @relation(fields: [executionId], references: [id])
+  ruleId        String
+  rule          SplitRule        @relation(fields: [ruleId], references: [id])
+  ruleSnapshot  Json
+  priority      Int
+  requestedKobo BigInt
+  allocatedKobo BigInt           @default(0)
+  status        AllocationStatus
+  skipReason    String?
+  transactionId String?          @unique
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  @@index([executionId])
+  @@map("split_allocations")
+}
+
+// ---------- User-facing transaction record (activity), linked to the ledger ----------
+
+enum TransactionType {
+  SALARY_RECEIVED
+  WALLET_ALLOCATION
+  BENEFICIARY_TRANSFER
+  WALLET_TO_SALARY
+  REVERSAL
+}
+
+enum TransactionStatus {
+  PENDING
+  PROCESSING
+  RETRYING
+  SUCCESS
+  FAILED
+  REVERSED
+}
+
+model Transaction {
+  id                  String            @id @default(uuid())
+  userId              String
+  user                User              @relation(fields: [userId], references: [id])
+  reference           String            @unique
+  type                TransactionType
+  status              TransactionStatus
+  amountKobo          BigInt
+  feeKobo             BigInt            @default(0)
+  currency            String            @default("NGN")
+  description         String
+  sourceLabel         String
+  destinationLabel    String
+  walletId            String?
+  beneficiaryId       String?
+  ruleId              String?
+  executionId         String?
+  salaryPaymentId     String?
+  relatedTransactionId String?
+  provider            String?
+  providerReference   String?
+  providerTransferId  String?
+  attempts            Int               @default(0)
+  lastError           String?
+  failureReason       String?
+  completedAt         DateTime?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([userId, type, status])
+  @@index([status, updatedAt])
+  @@map("transactions")
+}
+
+// ---------- Infrastructure ----------
+
+model WebhookEvent {
+  id          String    @id @default(uuid())
+  provider    String
+  eventKey    String    @unique
+  eventType   String
+  payload     Json
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+
+  @@map("webhook_events")
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  DONE
+  FAILED
+}
+
+model Job {
+  id          String    @id @default(uuid())
+  type        String
+  payload     Json
+  dedupeKey   String?   @unique
+  status      JobStatus @default(QUEUED)
+  runAt       DateTime  @default(now())
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(8)
+  lockedAt    DateTime?
+  lastError   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([status, runAt])
+  @@map("jobs")
+}
+
+model Notification {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id])
+  type        String
+  title       String
+  body        String
+  mandatory   Boolean   @default(true)
+  dedupeKey   String    @unique
+  emailStatus String    @default("NONE") // NONE | QUEUED | SENT | FAILED
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  actorId    String?
+  actorRole  String
+  action     String
+  targetType String?
+  targetId   String?
+  metadata   Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+
+model IdempotencyRecord {
+  id           String   @id @default(uuid())
+  scope        String // userId + route
+  key          String
+  requestHash  String
+  statusCode   Int
+  responseBody Json
+  createdAt    DateTime @default(now())
+
+  @@unique([scope, key])
+  @@map("idempotency_records")
+}
+
+enum PayinStatus {
+  INITIATED
+  CONFIRMED
+  FAILED
+}
+
+model AdminPayin {
+  id                String         @id @default(uuid())
+  adminId           String
+  userId            String
+  amountKobo        BigInt
+  providerReference String         @unique
+  status            PayinStatus    @default(INITIATED)
+  failureReason     String?
+  salaryPaymentId   String?        @unique
+  salaryPayment     SalaryPayment? @relation(fields: [salaryPaymentId], references: [id])
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@index([userId, createdAt])
+  @@map("admin_payins")
+}
