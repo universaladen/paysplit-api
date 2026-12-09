@@ -1,7 +1,7 @@
 # curl walkthrough
 
 ```bash
-API=https://paysplit-api.onrender.com   # or http://localhost:3000
+API=https://paysplit-api-w2ue.onrender.com   # or http://localhost:3000
 ```
 
 All amounts are in **kobo**: `60000000` is ₦600,000.
@@ -42,9 +42,9 @@ SAVE=$(curl -s -X POST $API/v1/wallets -H "$AUTH" -H 'content-type: application/
 
 curl -s $API/v1/banks -H "$AUTH" | jq '.data[:5]'
 curl -s -X POST $API/v1/beneficiaries/resolve -H "$AUTH" -H 'content-type: application/json' \
-  -d '{"bankCode":"057","accountNumber":"0000000000"}'          # -> accountName
+  -d '{"bankCode":"044","accountNumber":"0690000032"}'          # Flutterwave sandbox test account -> accountName
 MUM=$(curl -s -X POST $API/v1/beneficiaries -H "$AUTH" -H 'content-type: application/json' \
-  -d '{"name":"Mum","category":"FAMILY","bankCode":"057","accountNumber":"0000000000","accountName":"<accountName from resolve>"}' | jq -r .id)
+  -d '{"name":"Mum","category":"FAMILY","bankCode":"044","accountNumber":"0690000032","accountName":"<accountName from resolve>"}' | jq -r .id)
 
 rule() { curl -s -X POST $API/v1/rules -H "$AUTH" -H 'content-type: application/json' -d "$1"; }
 rule "{\"name\":\"Tithe\",\"destinationType\":\"WALLET\",\"destinationId\":\"$TITHE\",\"method\":\"PERCENTAGE\",\"percentage\":10,\"priority\":1,\"activate\":true}"
@@ -55,8 +55,8 @@ rule "{\"name\":\"Save\",\"destinationType\":\"WALLET\",\"destinationId\":\"$SAV
 ## 4. Salary arrives
 
 There are two options:
-- **Real path:** transfer to the dedicated virtual account using Paystack's test tools.
-- **Admin test pay-in:** goes through the same provider event and split logic.
+- **Real path:** a bank transfer to the dedicated virtual account (in Flutterwave test mode there is no tool to simulate this, so use the admin pay-in).
+- **Admin test pay-in:** charges Flutterwave's test card and goes through the same `charge.completed` event and split logic.
 
 ```bash
 # as an admin

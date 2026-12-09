@@ -2,7 +2,7 @@
 
 The backend for PaySplit: it takes a user's incoming salary and splits it into **wallets** (internal savings pots) and **beneficiaries** (other people's bank accounts) according to rules the user sets, automatically every pay cycle, keeping an exact record of every naira that moves.
 
-- **Live API:** `https://paysplit-api.onrender.com` (interactive docs at [`/docs`](https://paysplit-api.onrender.com/docs), spec at [`/openapi.json`](https://paysplit-api.onrender.com/openapi.json))
+- **Live API:** `https://paysplit-api-w2ue.onrender.com` (interactive docs at [`/docs`](https://paysplit-api-w2ue.onrender.com/docs), spec at [`/openapi.json`](https://paysplit-api-w2ue.onrender.com/openapi.json))
 - **OpenAPI spec:** [`openapi.json`](openapi.json)
 - **Postman collection:** [`postman/PaySplit.postman_collection.json`](postman/PaySplit.postman_collection.json)
 - **curl walkthrough:** [`docs/API_EXAMPLES.md`](docs/API_EXAMPLES.md)
@@ -17,11 +17,11 @@ The backend for PaySplit: it takes a user's incoming salary and splits it into *
 Using the brief's example: a user earns 600,000 and sets 10% to tithe, 100,000 to their mother, 50,000 to their brother, and 200,000 to savings.
 
 ```
-Salary 600,000 arrives in the user's dedicated salary account (Paystack virtual account)
+Salary 600,000 arrives in the user's dedicated salary account (Flutterwave virtual account)
    │  provider webhook ─► stored once ─► ledger credit ─► one automatic split queued
    ▼
 Priority 1  Tithe 10%        →  60,000   wallet (ledger move, instant)
-Priority 2  Mum 100,000      → 100,000   bank transfer (held, then settled by Paystack)
+Priority 2  Mum 100,000      → 100,000   bank transfer (held, then settled by Flutterwave)
 Priority 3  Brother 50,000   →  50,000   bank transfer
 Priority 4  Save 200,000     → 200,000   wallet
 Remainder                    → 190,000   stays in the salary account
@@ -45,11 +45,11 @@ src/
     scheduler.ts    pay-cycle automation, catch-up, reconciliation, notices
     jobs.ts         Postgres-backed durable job queue (outbox)
   ports/         interfaces: AuthProvider, KycProvider, PaymentProvider, EmailProvider
-  adapters/      Supabase Auth, Dojah, Paystack, Resend
+  adapters/      Supabase Auth, Dojah, Flutterwave, Paystack, Resend
   routes/        Fastify routes; Zod schemas generate the OpenAPI spec
 ```
 
-The core depends only on the **ports**. Each third party sits behind an adapter, so swapping Paystack for Flutterwave, or adding a non-Nigerian KYC provider, means adding an adapter. KYC already goes through a region router that picks the provider from the user's country.
+The core depends only on the **ports**. Each third party sits behind an adapter. This was tested for real: the payment provider was switched from Paystack to Flutterwave mid-build (Paystack's test account blocks virtual accounts and transfers) by adding one adapter. The engine only needed two small port additions: bank details on transfers, and the user's name when opening a virtual account. `PAYMENT_PROVIDER` picks the adapter, and the Paystack adapter is still there. Adding a non-Nigerian KYC provider works the same way. KYC already goes through a region router that picks the provider from the user's country.
 
 ### Money correctness
 
@@ -62,7 +62,7 @@ The core depends only on the **ports**. Each third party sits behind an adapter,
 | Over-allocation | At runtime a rule is either fully funded or skipped. Total allocated can never exceed available funds (property-tested over 500 random rule sets). On activation, rules adding up to more than 100%, or more than the user's declared salary, are rejected. |
 | Reconciliation | `GET /v1/admin/reconciliation` checks that the ledger nets to zero, payout clearing equals in-flight transfers, settled payouts equal successful transfers, and pay-ins match salary payments. Provider and ledger mismatches are recorded and listed there. |
 
-**Ledger accounts.** `USER_SALARY` and `USER_WALLET` hold each user's funds. `SYS_PROVIDER_SETTLEMENT` holds money received at Paystack. `SYS_PAYOUT_CLEARING` holds money waiting on a transfer. `SYS_PAYOUTS_SETTLED` records money that has left.
+**Ledger accounts.** `USER_SALARY` and `USER_WALLET` hold each user's funds. `SYS_PROVIDER_SETTLEMENT` holds money received at the payment provider. `SYS_PAYOUT_CLEARING` holds money waiting on a transfer. `SYS_PAYOUTS_SETTLED` records money that has left.
 
 A beneficiary transfer runs in three steps:
 1. **Hold:** move the amount from salary to clearing.
@@ -86,11 +86,11 @@ So a failed transfer can never leave a wrong deduction.
 
 ### Idempotency and retries (never pay twice)
 
-1. **Webhooks** are verified with HMAC-SHA512 and stored under a unique event key before processing. Redeliveries are acknowledged and ignored.
+1. **Webhooks** are verified against the dashboard secret hash (Flutterwave's `verif-hash` header, or its HMAC-SHA256 `flutterwave-signature`) and stored under a unique event key before processing. Redeliveries are acknowledged and ignored.
 2. **Salary payments** are unique by provider reference. A Postgres advisory lock means a webhook and a status check racing each other credit the money only once.
 3. **Automatic splits** have the idempotency key `auto:<salaryPaymentId>` plus a partial unique index. One salary payment can only ever be split automatically once, whatever the number of webhook deliveries, retries or scheduler catch-ups.
 4. **Run Now and wallet moves** require an `Idempotency-Key` header. The first response is stored and replayed for retries (`Idempotent-Replayed: true`). The user's salary ledger account is **row-locked** during a split, so concurrent runs queue up instead of double-spending.
-5. **Transfers** reuse our reference as Paystack's transfer reference, so the provider itself refuses duplicates. Before any retry, the worker **asks Paystack whether the transfer already exists** and only resends if it never arrived. A timeout is `RETRYING`, never `FAILED`. Funds are released only once failure is confirmed.
+5. **Transfers** reuse our reference as the provider's transfer reference, so the provider itself refuses duplicates. Before any retry, the worker **asks the provider whether the transfer already exists** and only resends if it never arrived. A timeout is `RETRYING`, never `FAILED`. Funds are released only once failure is confirmed.
 6. **State transitions** are conditional updates (`WHERE status IN (...)`), so final states never regress. A late `transfer.failed` after `transfer.success` is ignored and logged as a reconciliation mismatch.
 
 Each of these has an automated test (see `test/flow.test.ts`).
@@ -104,7 +104,7 @@ The *pay cycle* is driven by **confirmed salary arrival**: when money lands, its
 The scheduler runs every minute in-process, plus a GitHub Actions heartbeat every 10 minutes that wakes the free-tier host. Each run does the following:
 - re-queues jobs from crashed workers
 - **catches up missed splits** (any salary payment that has no automatic split)
-- reconciles stuck payouts with Paystack
+- reconciles stuck payouts with the payment provider
 - confirms admin test pay-ins whose webhook never arrived
 - retries salary-account provisioning
 - sends calendar notices in the user's timezone: upcoming split, salary still awaited, monthly summary
@@ -145,13 +145,17 @@ The checks map to the PRD statuses:
 
 Sandbox test IDs: BVN `22222222222`, NIN `70123456789`.
 
-### Payments (Paystack test mode)
+### Payments (Flutterwave test mode)
 
-- **Salary account:** a Paystack **Dedicated Virtual Account**, created once KYC passes. Splits are funded only from this collection account, never by debiting the user's own bank.
-- **Pay-in:** a `charge.success` webhook (or the verify-endpoint fallback) credits the ledger and starts the split.
-- **Admin test pay-in:** `POST /v1/admin/users/{id}/payins` makes a test-mode charge tagged with the user. Paystack confirms it with the **same** `charge.success` event as a real salary, so it runs exactly the same code path.
-- **Beneficiaries:** the account name is checked through Paystack's resolve endpoint before saving, and payouts go out as Paystack transfers.
-- **Wallets** are internal ledger accounts. The money physically stays in the PaySplit Paystack balance, and wallet allocations and moves back to salary are instant ledger entries.
+- **Salary account:** a Flutterwave **static virtual account**, created once KYC passes. Splits are funded only from this collection account, never by debiting the user's own bank.
+- **Pay-in:** a `charge.completed` webhook (or the verify-by-reference fallback) credits the ledger and starts the split.
+- **Admin test pay-in:** `POST /v1/admin/users/{id}/payins` charges Flutterwave's published test card, tagged with the user. It is confirmed by the **same** `charge.completed` event as a real salary, so it runs exactly the same code path. If the webhook never arrives, a check 15 seconds later confirms it by reference.
+- **Beneficiaries:** the account name is checked through Flutterwave's resolve endpoint before saving. Flutterwave's sandbox name lookup is often down (HTTP 503), so the adapter falls back to Paystack's resolve endpoint when `PAYSTACK_SECRET_KEY` is set. Payouts go out as Flutterwave transfers. In test mode a reference suffix (`FLW_TEST_TRANSFER_SUFFIX`) tells the sandbox how to settle them.
+- **Wallets** are internal ledger accounts. The money physically stays in the PaySplit provider balance, and wallet allocations and moves back to salary are instant ledger entries.
+
+**Sandbox status at submission.** Verified live on the deployed API: salary account creation, test pay-ins, automatic and manual splits into wallets, history, receipts, statements and reconciliation (the ledger balanced). Waiting on providers:
+- **Transfers:** Flutterwave answers `merchant is not enabled to make transfers` until support enables payouts on the test account. A refused transfer is handled as designed: it is marked failed, the held money is released back to the salary account and the user is notified.
+- **Dojah:** sandbox access is pending their onboarding. Until `DOJAH_APP_ID` and `DOJAH_SECRET_KEY` are set, the server still starts and KYC submissions return `503 PROVIDER_UNAVAILABLE`.
 
 ---
 
@@ -168,10 +172,54 @@ npx prisma migrate deploy
 npm run dev                   # http://localhost:3000/docs
 ```
 
+<!-- AUTO-GENERATED: from package.json scripts and src/config.ts / .env.example -->
+### Commands
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Start the API with hot reload (reads `.env`) |
+| `npm run build` | Generate the Prisma client and compile TypeScript to `dist/` |
+| `npm start` | Apply database migrations, then start the compiled server |
+| `npm test` | Run the test suite once (Vitest, real Postgres) |
+| `npm run test:watch` | Run tests in watch mode |
+| `npm run typecheck` | Type-check without emitting files |
+| `npm run db:migrate` | Create and apply a new migration (development) |
+| `npm run db:deploy` | Apply pending migrations |
+| `npm run openapi` | Write `openapi.json` from the route schemas |
+| `npm run make-admin -- <email>` | Grant the ADMIN role to an existing user |
+
+### Environment variables
+
+| Variable | Required | Description |
+|---|---|---|
+| `DATABASE_URL` | Yes | Postgres connection (Supabase pooled URL in production) |
+| `DIRECT_URL` | Yes | Direct Postgres connection, used by migrations |
+| `DATA_ENCRYPTION_KEY` | Yes | 32+ chars. Encrypts account numbers and keys ID hashes. Must be the same everywhere the database is shared |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Yes | Supabase Auth |
+| `SUPABASE_JWT_SECRET` | No | Only for projects still signing tokens with the legacy HS256 secret |
+| `PAYMENT_PROVIDER` | No | `flutterwave` (default) or `paystack` |
+| `FLW_SECRET_KEY`, `FLW_ENCRYPTION_KEY`, `FLW_WEBHOOK_HASH` | With Flutterwave | Test secret key, 3DES encryption key (test card pay-ins), webhook secret hash |
+| `FLW_BASE_URL`, `FLW_SANDBOX_BVN`, `FLW_TEST_TRANSFER_SUFFIX` | No | Defaults: Flutterwave v3 API, sandbox BVN `12345678901`, suffix `_PMCKDU_1` |
+| `PAYSTACK_SECRET_KEY` | With Paystack | Paystack test key. With Flutterwave it is the backup account-name lookup |
+| `PAYSTACK_BASE_URL`, `PAYSTACK_DVA_PREFERRED_BANK` | No | Defaults: `https://api.paystack.co`, `test-bank` |
+| `DOJAH_APP_ID`, `DOJAH_SECRET_KEY` | No | Dojah sandbox. Without them KYC returns 503 |
+| `DOJAH_BASE_URL` | No | Default `https://sandbox.dojah.io` |
+| `RESEND_API_KEY` | No | Without it emails are logged instead of sent |
+| `EMAIL_FROM` | No | Default `PaySplit <onboarding@resend.dev>` |
+| `PUBLIC_BASE_URL` | No | Public URL of the API (webhook callbacks, docs). Default `http://localhost:3000` |
+| `FRONTEND_URL` | No | Where auth emails redirect. Default `http://localhost:5173` |
+| `CORS_ORIGINS` | No | Comma-separated allowlist. Default `*` |
+| `ADMIN_EMAILS` | No | Comma-separated emails that get the ADMIN role on sign-up |
+| `CRON_SECRET` | No | 16+ chars. Required to call `POST /v1/internal/cron/tick` |
+| `RUN_WORKER` | No | Run the in-process job worker and scheduler. Default `true` |
+| `LIMIT_VERIFIED_SINGLE_TRANSFER_KOBO`, `LIMIT_VERIFIED_DAILY_OUTFLOW_KOBO` | No | Tier 1 limits. Defaults ₦2,000,000 and ₦5,000,000 |
+| `NODE_ENV`, `PORT`, `LOG_LEVEL` | No | Defaults `development`, `3000`, `info` |
+<!-- END AUTO-GENERATED -->
+
 ### Tests
 
 ```bash
-npm test         # 27 tests: allocation engine + end-to-end flows against a real Postgres
+npm test         # 31 tests: allocation engine + end-to-end flows against a real Postgres
 npm run typecheck
 ```
 
@@ -182,7 +230,8 @@ The tests use a real Postgres database (`paysplit_test`, created automatically) 
 | Service | Where | Env vars |
 |---|---|---|
 | Supabase (Auth + Postgres) | supabase.com → new project → Settings → API / Database | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, `DIRECT_URL` |
-| Paystack (test mode) | dashboard.paystack.com → Settings → API Keys & Webhooks | `PAYSTACK_SECRET_KEY` (`sk_test_...`); set the webhook URL to `<API>/v1/webhooks/paystack` |
+| Flutterwave (test mode) | dashboard.flutterwave.com → Settings → API keys, Webhooks, Whitelisted IP addresses | `FLW_SECRET_KEY` (`FLWSECK_TEST-...`), `FLW_ENCRYPTION_KEY`, `FLW_WEBHOOK_HASH` (any random string, also entered as the webhook "Secret hash"); webhook URL `<API>/v1/webhooks/flutterwave`; add the server's IP to the whitelist for transfers |
+| Paystack (test mode, optional) | dashboard.paystack.com → Settings → API Keys & Webhooks | `PAYSTACK_SECRET_KEY` (`sk_test_...`): used as the backup account-name lookup. Set `PAYMENT_PROVIDER=paystack` to use Paystack for everything (webhook `<API>/v1/webhooks/paystack`) |
 | Dojah (sandbox) | app.dojah.io → Developers → Configuration | `DOJAH_APP_ID`, `DOJAH_SECRET_KEY` |
 | Resend | resend.com → API Keys | `RESEND_API_KEY` (without a verified domain it only delivers to your own address) |
 
@@ -191,8 +240,8 @@ In Supabase, go to Authentication → URL Configuration and add `FRONTEND_URL` a
 ### Deploy (Render free tier)
 
 1. Push to GitHub. In Render, choose **New → Blueprint** and pick the repo (`render.yaml`).
-2. Fill in the secret env vars. Set `PUBLIC_BASE_URL` to the Render URL. Migrations run on start (`npm start`).
-3. Set the Paystack webhook URL to `https://<app>.onrender.com/v1/webhooks/paystack`.
+2. Fill in the secret env vars, copying `DATA_ENCRYPTION_KEY` from your local `.env` (every environment sharing the database must use the same key). Set `PUBLIC_BASE_URL` to the Render URL; Render adds a suffix if the name is taken. Migrations run on start (`npm start`).
+3. In Flutterwave (test mode) → Settings → Webhooks, set the URL to `https://<app>.onrender.com/v1/webhooks/flutterwave` and the secret hash to the same value as `FLW_WEBHOOK_HASH`.
 4. In GitHub, add the repository secrets `API_URL` and `CRON_SECRET` (copy the value Render generated) for the scheduler heartbeat workflow.
 5. Make yourself an admin: add your email to `ADMIN_EMAILS` before signing up, or run `npm run make-admin -- you@example.com`.
 
@@ -200,7 +249,7 @@ In Supabase, go to Authentication → URL Configuration and add `FRONTEND_URL` a
 
 ## API at a glance
 
-There are 51 routes in total; [`/docs`](https://paysplit-api.onrender.com/docs) has every request and response schema.
+There are 52 routes in total; [`/docs`](https://paysplit-api-w2ue.onrender.com/docs) has every request and response schema.
 
 | Area | Endpoints |
 |---|---|
@@ -215,7 +264,7 @@ There are 51 routes in total; [`/docs`](https://paysplit-api.onrender.com/docs) 
 | Records | `GET /v1/transactions` (filter and search), `GET /v1/transactions/{id}`, `GET /v1/transactions/{id}/receipt?format=pdf`, `GET /v1/statements?format=csv\|pdf` |
 | Home | `GET /v1/dashboard`, `GET /v1/notifications`, `POST /v1/notifications/{id}/read`, `read-all` |
 | Admin | `stats`, `users`, `users/{id}`, `users/{id}/kyc-review`, `users/{id}/payins`, `payins`, `salary-payments`, `reconciliation`, `audit-logs` |
-| System | `GET /v1/health`, `POST /v1/webhooks/paystack`, `POST /v1/internal/cron/tick` |
+| System | `GET /v1/health`, `POST /v1/webhooks/flutterwave`, `POST /v1/webhooks/paystack`, `POST /v1/internal/cron/tick` |
 
 Conventions:
 - Bearer tokens.

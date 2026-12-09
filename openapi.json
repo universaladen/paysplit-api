@@ -77,6 +77,20 @@
         }
       }
     },
+    "/v1/webhooks/flutterwave": {
+      "post": {
+        "summary": "Flutterwave webhook receiver",
+        "tags": [
+          "Webhooks"
+        ],
+        "description": "Verifies the flutterwave-signature HMAC (or the verif-hash secret hash). Events are stored once by key and processed asynchronously; duplicates are acknowledged and ignored.",
+        "responses": {
+          "200": {
+            "description": "Default Response"
+          }
+        }
+      }
+    },
     "/v1/internal/cron/tick": {
       "post": {
         "summary": "Run the scheduler now (called by an external cron)",
@@ -19009,7 +19023,7 @@
   },
   "servers": [
     {
-      "url": "https://paysplit-api.onrender.com"
+      "url": "https://paysplit-api-w2ue.onrender.com"
     }
   ],
   "tags": [

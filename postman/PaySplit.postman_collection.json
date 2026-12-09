@@ -846,7 +846,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"bankCode\": \"057\",\n  \"accountNumber\": \"0000000000\"\n}"
+              "raw": "{\n  \"bankCode\": \"044\",\n  \"accountNumber\": \"0690000032\"\n}"
             }
           }
         },
@@ -882,7 +882,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Mum\",\n  \"category\": \"FAMILY\",\n  \"bankCode\": \"057\",\n  \"accountNumber\": \"0000000000\",\n  \"accountName\": \"<name returned by resolve>\",\n  \"narration\": \"Monthly upkeep\"\n}"
+              "raw": "{\n  \"name\": \"Mum\",\n  \"category\": \"FAMILY\",\n  \"bankCode\": \"044\",\n  \"accountNumber\": \"0690000032\",\n  \"accountName\": \"<name returned by resolve>\",\n  \"narration\": \"Monthly upkeep\"\n}"
             }
           },
           "event": [
@@ -1999,7 +1999,7 @@
   "variable": [
     {
       "key": "baseUrl",
-      "value": "https://paysplit-api.onrender.com"
+      "value": "https://paysplit-api-w2ue.onrender.com"
     },
     {
       "key": "email",
